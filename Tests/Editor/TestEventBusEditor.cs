@@ -121,6 +121,161 @@ namespace Events.Tests
             Assert.That(history[1].Id, Is.EqualTo(3));
         }
 
+        [Test]
+        public void Trigger_HandlerUnbindsSelf_DoesNotThrow()
+        {
+            EventHandle handle = default;
+            var fireCount = 0;
+            handle = _eventBus.Bind<TestEvent>(_ =>
+            {
+                fireCount++;
+                _eventBus.Unbind(handle);
+            });
+
+            Assert.DoesNotThrow(() => _eventBus.Trigger<TestEvent>());
+            _eventBus.Trigger<TestEvent>();
+
+            Assert.That(fireCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void Trigger_HandlerTriggersSameType_DoesNotThrow()
+        {
+            var fireCount = 0;
+            var didRecurse = false;
+            _eventBus.Bind<TestEvent>(_ =>
+            {
+                fireCount++;
+                if (didRecurse) return;
+                didRecurse = true;
+                _eventBus.Trigger<TestEvent>();
+            });
+
+            Assert.DoesNotThrow(() => _eventBus.Trigger<TestEvent>());
+            Assert.That(fireCount, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void Trigger_HandlerBindsAndTriggersSameType_DoesNotThrow()
+        {
+            var didBind = false;
+            _eventBus.Bind<TestEvent>(_ =>
+            {
+                if (didBind) return;
+                didBind = true;
+                _eventBus.Bind<TestEvent>(_ => { });
+                _eventBus.Trigger<TestEvent>();
+            });
+
+            Assert.DoesNotThrow(() => _eventBus.Trigger<TestEvent>());
+        }
+
+        [Test]
+        public void Unbind_StaleHandleAfterRebind_DoesNotUnbindNewBinding()
+        {
+            var stale = _eventBus.Bind<TestEvent>(_ => { });
+            _eventBus.Unbind(stale);
+
+            var fired = false;
+            _eventBus.Bind<TestEvent>(_ => fired = true);
+
+            _eventBus.Unbind(stale);
+
+            _eventBus.Trigger<TestEvent>();
+            Assert.True(fired);
+        }
+
+        [Test]
+        public void History_RingBuffer_OrderPreservedAfterOverflow()
+        {
+            _eventBus.MaxHistoryCount = 3;
+            for (var i = 0; i < 5; i++)
+            {
+                _eventBus.Trigger(new TestEvent { Id = i });
+            }
+
+            var history = _eventBus.GetHistory<TestEvent>();
+            Assert.That(history.Count, Is.EqualTo(3));
+            Assert.That(history[0].Id, Is.EqualTo(2));
+            Assert.That(history[1].Id, Is.EqualTo(3));
+            Assert.That(history[2].Id, Is.EqualTo(4));
+        }
+
+        [Test]
+        public void GetHistory_WithProvidedBuffer_AppendsWithoutClearing()
+        {
+            var buffer = new List<TestEvent> { new() { Id = 99 } };
+
+            _eventBus.Trigger(new TestEvent { Id = 1 });
+            _eventBus.Trigger(new TestEvent { Id = 2 });
+
+            _eventBus.GetHistory(buffer);
+
+            Assert.That(buffer.Count, Is.EqualTo(3));
+            Assert.That(buffer[0].Id, Is.EqualTo(99));
+            Assert.That(buffer[1].Id, Is.EqualTo(1));
+            Assert.That(buffer[2].Id, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void OnTriggered_FiresWithTypeAndInstance()
+        {
+            Type capturedType = null;
+            IEvent capturedEvent = null;
+            var fireCount = 0;
+            _eventBus.OnTriggered += (t, e) =>
+            {
+                capturedType = t;
+                capturedEvent = e;
+                fireCount++;
+            };
+
+            _eventBus.Trigger(new TestEvent { Id = 7 });
+
+            Assert.That(fireCount, Is.EqualTo(1));
+            Assert.That(capturedType, Is.EqualTo(typeof(TestEvent)));
+            Assert.That(capturedEvent, Is.InstanceOf<TestEvent>());
+            Assert.That(((TestEvent)capturedEvent).Id, Is.EqualTo(7));
+        }
+
+        [Test]
+        public void OnTriggered_FiresEvenWithNoSubscribers()
+        {
+            var fireCount = 0;
+            _eventBus.OnTriggered += (_, _) => fireCount++;
+
+            _eventBus.Trigger<TestEvent>();
+
+            Assert.That(fireCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void OnTriggered_FiresForEveryTrigger()
+        {
+            var types = new List<Type>();
+            _eventBus.OnTriggered += (t, _) => types.Add(t);
+
+            _eventBus.Trigger<TestEvent>();
+            _eventBus.Trigger<TestEvent>();
+            _eventBus.Trigger<TestEvent>();
+
+            Assert.That(types.Count, Is.EqualTo(3));
+        }
+
+        [Test]
+        public void OnTriggered_NotCalledAfterUnsubscribe()
+        {
+            var fireCount = 0;
+            Action<Type, IEvent> handler = (_, _) => fireCount++;
+            _eventBus.OnTriggered += handler;
+            _eventBus.Trigger<TestEvent>();
+
+            _eventBus.OnTriggered -= handler;
+            _eventBus.Trigger<TestEvent>();
+
+            Assert.That(fireCount, Is.EqualTo(1));
+        }
+
         private void TestEventBusFoo(TestEvent obj)
         {
             _testA = true;
