@@ -43,20 +43,20 @@ namespace Events.Runtime
         {
             var type = typeof(T);
 
-            if (!_subscribers.TryGetValue(type, out var eventData))
+            if (!_subscribers.TryGetValue(type, out var data))
             {
-                eventData = new();
-                _subscribers[type] = eventData;
+                data = new EventData<T>();
+                _subscribers[type] = data;
             }
 
-            var binding = new Binding
+            var binding = new Binding<T>
             {
                 id = _nextBindingId++,
-                action = t => action((T)t),
+                action = action,
                 priority = priority
             };
 
-            eventData.pendingSubscriptions.Add(binding);
+            ((EventData<T>)data).pendingSubscriptions.Add(binding);
 
             return new EventHandle { bindingId = binding.id, type = type };
         }
@@ -102,7 +102,7 @@ namespace Events.Runtime
             var total = 0;
             foreach (var data in _subscribers.Values)
             {
-                total += data.pendingSubscriptions.Count;
+                total += data.PendingSubscriptionCount;
             }
             return total;
         }
@@ -115,39 +115,41 @@ namespace Events.Runtime
         public void Trigger<T>(T e) where T : IEvent
         {
             var type = typeof(T);
-            var hasSubscribers = _subscribers.TryGetValue(type, out var eventData);
+            var hasSubscribers = _subscribers.TryGetValue(type, out var data);
             var saveHistory = SaveHistory && _historyCapacity > 0;
             var onTriggered = OnTriggered;
 
-            if (!hasSubscribers && !saveHistory && onTriggered == null) return;
+            // Handlers get the event as is; only history and OnTriggered need it boxed.
+            if (saveHistory || onTriggered != null)
+            {
+                IEvent boxed = e;
+                if (saveHistory) AddToHistory(boxed);
+                onTriggered?.Invoke(type, boxed);
+            }
 
-            // Single box shared between history storage and handler dispatch.
-            IEvent boxed = e;
-
-            if (saveHistory) AddToHistory(boxed);
-            onTriggered?.Invoke(type, boxed);
             if (!hasSubscribers) return;
 
+            var eventData = (EventData<T>)data;
             if (eventData.isDispatching)
             {
                 // Recursive same-type Trigger from inside a handler: dispatch against the
                 // current bindings without applying pending changes (would shift indices
                 // in the outer iteration).
-                Dispatch(eventData, boxed);
+                eventData.Dispatch(e);
                 return;
             }
 
-            ApplyPendingSubscriptions(eventData);
+            eventData.ApplyPendingSubscriptions();
 
             eventData.isDispatching = true;
             try
             {
-                Dispatch(eventData, boxed);
+                eventData.Dispatch(e);
             }
             finally
             {
                 eventData.isDispatching = false;
-                ApplyPendingUnsubscriptions(eventData);
+                eventData.ApplyPendingUnsubscriptions();
                 TryRemoveEmpty(type, eventData);
             }
         }
@@ -165,62 +167,16 @@ namespace Events.Runtime
                 return;
             }
 
-            eventData.Remove(eventData.bindings, handle.bindingId);
-            eventData.Remove(eventData.pendingSubscriptions, handle.bindingId);
+            eventData.Remove(handle.bindingId);
 
             TryRemoveEmpty(type, eventData);
-        }
-
-        private static void Dispatch(EventData eventData, IEvent boxed)
-        {
-            var bindings = eventData.bindings;
-            var count = bindings.Count;
-            for (var i = 0; i < count; i++)
-            {
-                bindings[i].action.Invoke(boxed);
-            }
-        }
-
-        private static void AddBinding(List<Binding> bindings, Binding binding)
-        {
-            var index = bindings.BinarySearch(binding, PriorityComparer.Instance);
-            if (index < 0) index = ~index;
-            bindings.Insert(index, binding);
-        }
-
-        private static void ApplyPendingSubscriptions(EventData eventData)
-        {
-            var pending = eventData.pendingSubscriptions;
-            var count = pending.Count;
-            if (count == 0) return;
-
-            for (var i = 0; i < count; i++)
-            {
-                AddBinding(eventData.bindings, pending[i]);
-            }
-            pending.Clear();
-        }
-
-        private static void ApplyPendingUnsubscriptions(EventData eventData)
-        {
-            var pending = eventData.pendingUnsubscriptions;
-            var count = pending.Count;
-            if (count == 0) return;
-
-            for (var i = 0; i < count; i++)
-            {
-                var id = pending[i];
-                eventData.Remove(eventData.bindings, id);
-                eventData.Remove(eventData.pendingSubscriptions, id);
-            }
-            pending.Clear();
         }
 
         private void TryRemoveEmpty(Type type, EventData eventData)
         {
             if (eventData.isDispatching) return;
-            if (eventData.bindings.Count != 0) return;
-            if (eventData.pendingSubscriptions.Count != 0) return;
+            if (eventData.BindingCount != 0) return;
+            if (eventData.PendingSubscriptionCount != 0) return;
             if (eventData.pendingUnsubscriptions.Count != 0) return;
 
             _subscribers.Remove(type);

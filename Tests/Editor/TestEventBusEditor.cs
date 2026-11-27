@@ -276,6 +276,38 @@ namespace Events.Tests
             Assert.That(fireCount, Is.EqualTo(1));
         }
 
+        [Test]
+        public void Trigger_With_Listener_And_No_History_Does_Not_Box()
+        {
+            _eventBus.SaveHistory = false;
+            var sum = 0;
+            _eventBus.Bind<TestEvent>(e => sum += e.Id);
+            _eventBus.Trigger(new TestEvent { Id = 1 });
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 100; i++)
+            {
+                _eventBus.Trigger(new TestEvent { Id = 1 });
+            }
+
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.That(sum, Is.EqualTo(101));
+            Assert.That(allocated, Is.Zero);
+        }
+
+        [Test]
+        public void History_Still_Records_Struct_Events()
+        {
+            _eventBus.Bind<TestEvent>(_ => { });
+            _eventBus.Trigger(new TestEvent { Id = 7 });
+
+            var history = _eventBus.GetHistory<TestEvent>();
+
+            Assert.That(history.Count, Is.EqualTo(1));
+            Assert.That(history[0].Id, Is.EqualTo(7));
+        }
+
         private void TestEventBusFoo(TestEvent obj)
         {
             _testA = true;
